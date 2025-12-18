@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+    <title>Samsara Hub Location Manager</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@stlite/mountable@0.31.0/build/stlite.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="https://cdn.jsdelivr.net/npm/@stlite/mountable@0.31.0/build/stlite.js"></script>
+    <script>
+      stlite.mount({
+        requirements: ["pandas", "requests"],
+        entrypoint: "app.py",
+        files: {
+          "app.py": `
+import streamlit as st
+import pandas as pd
+import requests
+
+st.set_page_config(page_title="Samsara Hub Manager", layout="wide")
+
+st.title("📍 Samsara Hub Bulk Updater")
+st.markdown("Fetch your Hubs, upload a CSV, and update locations in bulk.")
+
+# --- Sidebar: Authentication & Hub Selection ---
+with st.sidebar:
+    st.header("1. Authentication")
+    api_key = st.text_input("Samsara API Token", type="password")
+    
+    selected_hub_id = None
+    
+    if api_key:
+        st.header("2. Select Target Hub")
+        headers = {"Authorization": f"Bearer {api_key}"}
+        
+        try:
+            # Fetching the list of Hubs from Samsara
+            response = requests.get("https://api.samsara.com/hubs", headers=headers)
+            
+            if response.status_code == 200:
+                hubs_data = response.json().get('data', [])
+                if hubs_data:
+                    # Create a dictionary for the dropdown: "Hub Name (ID)": "ID"
+                    hub_options = {f"{h.get('name', 'Unnamed')} ({h.get('id')})": h.get('id') for h in hubs_data}
+                    selection = st.selectbox("Choose a Hub", options=list(hub_options.keys()))
+                    selected_hub_id = hub_options[selection]
+                    st.success(f"Targeting Hub ID: {selected_hub_id}")
+                else:
+                    st.warning("No hubs found in this organization.")
+            else:
+                st.error(f"Failed to fetch hubs. Error: {response.status_code}")
+        except Exception as e:
+            st.error(f"Connection error: {e}")
+
+# --- Main Section: File Upload & Execution ---
+if not api_key:
+    st.info("Enter your API Token in the sidebar to get started.")
+elif not selected_hub_id:
+    st.info("Please select a target Hub from the sidebar.")
+else:
+    st.header("3. Upload Data")
+    uploaded_file = st.file_uploader("Choose CSV file", type="csv")
+    
+    if uploaded_file:
+        df = pd.read_csv(uploaded_file)
+        st.subheader("Data Preview")
+        st.dataframe(df.head(10))
+        
+        required_cols = ['name', 'address', 'latitude', 'longitude']
+        missing = [col for col in required_cols if col not in df.columns]
+        
+        if missing:
+            st.error(f"CSV is missing required columns: {', '.join(missing)}")
+        else:
+            if st.button("🚀 Run Bulk Update"):
+                url = f"https://api.samsara.com/v1/hubs/{selected_hub_id}/locations"
+                headers = {
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json"
+                }
+                
+                progress_bar = st.progress(0)
+                status = st.empty()
+                success_count = 0
+                
+                for index, row in df.iterrows():
+                    payload = {
+                        "name": str(row['name']),
+                        "address": str(row['address']),
+                        "latitude": float(row['latitude']),
+                        "longitude": float(row['longitude']),
+                        "radius": int(row.get('radius', 100))
+                    }
+                    
+                    try:
+                        # Using the Samsara update endpoint
+                        res = requests.put(url, headers=headers, json=payload)
+                        if res.status_code in [200, 204]:
+                            success_count += 1
+                        else:
+                            st.error(f"Row {index+1} Failed: {res.text}")
+                    except Exception as e:
+                        st.error(f"Row {index+1} Exception: {e}")
+                    
+                    progress_bar.progress((index + 1) / len(df))
+                    status.text(f"Processed {index + 1}/{len(df)}...")
+                
+                st.success(f"Finished! {success_count} locations updated.")
+`,
+        },
+      }, document.getElementById("root"));
+    </script>
+  </body>
+</html>
